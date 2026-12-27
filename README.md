@@ -1,7 +1,16 @@
-<p align="center"><img src="android/res/drawable-nodpi/app.png" width="88" alt="WalkMic"></p>
-<h1 align="center">WalkMic · 随行麦克风</h1>
+![WalkMic 随行麦克风。安卓手机通过局域网把声音传到 Windows 电脑，无需蓝牙或 USB。](docs/walkmic.png)
 
-把安卓手机变成 Windows 的无线麦克风。音频通过局域网传输，无需账号或云端服务。支持锁屏传音、在多台电脑间切换、降噪和本地录音试听。
+# WalkMic · 随行麦克风
+
+没有麦克风？看了一圈，觉得贵，又不知道选哪款？**你可能没有麦克风，但口袋里就有一部手机。**
+
+临时开会、语音输入，或是边走边聊，用手边的安卓手机就能省下买麦克风的钱。首次在电脑上装好虚拟声卡、配对一次，以后打开接收端，在手机上点「开始传音」就能用。
+
+**手机收音 → 局域网实时传输 → Windows 虚拟麦克风**
+
+手机和电脑连到同一个局域网就行。手机连 Wi-Fi，电脑插网线也可以。无需蓝牙配对、USB 线或云端账号。锁屏后仍可传音，还能在多台电脑间切换。
+
+**支持平台**　Android 8 及以上（发送端） · Windows 10/11 x64（接收端）
 
 **[下载 Windows x64](https://github.com/FebFrost/WalkMic/releases/latest/download/WalkMic.exe) · [下载 Android 8+](https://github.com/FebFrost/WalkMic/releases/latest/download/WalkMic.apk) · [版本说明和校验值](https://github.com/FebFrost/WalkMic/releases/latest)**
 

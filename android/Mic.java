@@ -10,6 +10,34 @@ import java.net.*;
 
 public class Mic extends Service {
   static volatile boolean active;
+
+  static final class Trust {
+    final String ip;
+    final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+    volatile boolean accepted;
+
+    Trust(String ip) {
+      this.ip = ip;
+    }
+
+    synchronized void answer(boolean ok) {
+      if (latch.getCount() == 0) return;
+      accepted = ok;
+      latch.countDown();
+    }
+  }
+
+  static volatile Trust waiting;
+
+  void prompt(String text, int attempt) {
+    main.post(
+        () -> {
+          if (!running || generation != attempt) return;
+          state = text;
+          manager.notify(LIVE, notice(text, "点此打开随行麦克风", false, true));
+        });
+  }
+
   static volatile String state = "尚未连接", details = "";
   static volatile int level, gain = 9, source = 1;
   static final int LIVE = 7,
@@ -128,6 +156,8 @@ public class Mic extends Service {
           live = "";
           retry = true;
           generation++;
+          Trust open = waiting;
+          if (open != null) open.answer(false);
           closeAsync(socket);
           guard.notifyAll();
           state = "正在切换电脑…";
@@ -135,6 +165,8 @@ public class Mic extends Service {
         } else if ("retry".equals(i.getAction()) && !connected && host.equals(next)) {
           retry = true;
           generation++;
+          Trust open = waiting;
+          if (open != null) open.answer(false);
           closeAsync(socket);
           guard.notifyAll();
           state = "正在重新连接…";
@@ -189,20 +221,35 @@ public class Mic extends Service {
         String slot = "auth." + destination, credential = settings.getString(slot, "");
         Socket s;
         try {
-          s =
-              Link.open(
-                  raw,
-                  destination,
-                  credential,
-                  key -> {
-                    if (credential.equals(settings.getString(slot, "")))
-                      settings.edit().putString(slot, key).apply();
-                  });
+          if (credential.length() != 128) {
+            prompt("请在电脑上点「允许」", serial);
+            String key = Link.enroll(raw, destination);
+            Trust ask = new Trust(destination);
+            synchronized (guard) {
+              if (!running || serial != generation) continue;
+              waiting = ask;
+            }
+            try {
+              prompt("请在手机上确认信任", serial);
+              boolean answered = ask.latch.await(45, java.util.concurrent.TimeUnit.SECONDS);
+              synchronized (guard) {
+                if (!running || serial != generation) continue;
+                if (!answered || !ask.accepted) throw new Link.Denied("已取消或确认超时");
+                if (destination.equals(discard)) continue;
+                settings.edit().putString(slot, key).apply();
+                last = SystemClock.elapsedRealtime();
+              }
+            } finally {
+              if (waiting == ask) waiting = null;
+            }
+            continue;
+          }
+          s = Link.open(raw, destination, credential);
         } catch (Link.Denied denied) {
           synchronized (guard) {
             if (serial != generation) continue;
             settings.edit().remove(slot).apply();
-            state = "配对失败，请重新获取配对码";
+            state = "配对失败 · " + denied.getMessage();
             running = false;
           }
           break;
@@ -323,6 +370,9 @@ public class Mic extends Service {
 
   public void onDestroy() {
     running = active = false;
+    Trust open = waiting;
+    if (open != null) open.answer(false);
+    waiting = null;
     target = live = "";
     main.removeCallbacksAndMessages(null);
     if (!state.startsWith("连接超时") && !state.startsWith("配对失败")) state = "已停止";

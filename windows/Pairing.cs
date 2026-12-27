@@ -2,16 +2,16 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using System.Text;
+
 sealed class Pairing : IDisposable
 {
     public static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WalkMic");
     readonly string? file;
     public readonly X509Certificate2 Cert;
     byte[] token;
-    string? code;
-    long expires;
-    int attempts;
+
+
+
     readonly object sync = new();
     public Pairing(bool temporary)
     {
@@ -39,30 +39,20 @@ sealed class Pairing : IDisposable
         File.WriteAllBytes(file + ".new", ProtectedData.Protect(data, null, DataProtectionScope.CurrentUser));
         CryptographicOperations.ZeroMemory(data); File.Move(file + ".new", file, true);
     }
-    public string Issue()
-    {
-        lock (sync)
-        {
-            code = RandomNumberGenerator.GetInt32(100000000).ToString("D8", System.Globalization.CultureInfo.InvariantCulture);
-            expires = Environment.TickCount64 + 120000; attempts = 5;
-            return Cert.GetCertHashString(HashAlgorithmName.SHA256)[..16] + code;
-        }
-    }
     public void Revoke()
     {
-        lock (sync) { code = null; token = RandomNumberGenerator.GetBytes(32); Persist(); }
+        lock (sync) { token = RandomNumberGenerator.GetBytes(32); Persist(); }
     }
-    public bool Accept(Stream stream)
+    public bool Authenticate(Stream stream)
     {
-        int kind = stream.ReadByte();
-        if (kind != 1 && kind != 2) return false;
-        var input = new byte[kind == 1 ? 8 : 32]; stream.ReadExactly(input);
-        lock (sync)
-        {
-            if (kind == 2) return CryptographicOperations.FixedTimeEquals(input, token);
-            if (code == null || Environment.TickCount64 >= expires || attempts-- <= 0 || !CryptographicOperations.FixedTimeEquals(input, Encoding.ASCII.GetBytes(code))) return false;
-            code = null; stream.WriteByte(7); stream.Write(token); return true;
-        }
+        var input = new byte[32];
+        stream.ReadExactly(input);
+        lock (sync) return CryptographicOperations.FixedTimeEquals(input, token);
+    }
+    // An approved enrollment ends here. Audio requires a new, pinned TLS session.
+    public void Enroll(Stream stream)
+    {
+        lock (sync) { stream.WriteByte(7); stream.Write(token); }
     }
     public void Dispose() => Cert.Dispose();
     static bool PrivateIP(IPAddress address)
@@ -86,9 +76,12 @@ sealed class Pairing : IDisposable
     public void Show(Form parent, string address)
     {
         using var dialog = new Form { Text = "WalkMic · 手机配对", StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(500, 235), BackColor = Skin.Bg, ForeColor = Skin.Ink, MaximizeBox = false, MinimizeBox = false };
-        var id = Issue();
-        var note = new Label { Bounds = new Rectangle(16, 15, 470, 63), Text = "手机输入电脑地址 " + address + "，再输入配对码。\n两分钟内有效，仅限一次，请勿公开。", Font = Skin.F(16) };
-        var key = new TextBox { Bounds = new Rectangle(16, 88, 464, 40), Text = string.Join(" ", Enumerable.Range(0, 6).Select(i => id.Substring(i * 4, 4))), ReadOnly = true, Font = new Font("Consolas", 22, GraphicsUnit.Pixel) };
+        var note = new Label
+        {
+            Bounds = new Rectangle(16, 15, 470, 129),
+            Text = "电脑地址    " + address + "\n\n手机点「开始传音」，回到电脑主界面点「允许」。\n最后在手机上确认信任。下次连接无需重复操作。",
+            Font = Skin.F(16)
+        };
         var reset = new Button { Text = "撤销全部配对", Bounds = new Rectangle(16, 157, 200, 50), BackColor = Skin.Field };
         reset.Click += (_, _) =>
         {
@@ -98,6 +91,6 @@ sealed class Pairing : IDisposable
             }
         };
         var done = new Button { Text = "关闭", DialogResult = DialogResult.OK, Bounds = new Rectangle(335, 157, 145, 50), BackColor = Skin.Field };
-        dialog.Controls.AddRange(new Control[] { note, key, reset, done }); dialog.ShowDialog(parent);
+        dialog.Controls.AddRange(new Control[] { note, reset, done }); dialog.ShowDialog(parent);
     }
 }

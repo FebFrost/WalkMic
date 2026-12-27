@@ -18,7 +18,7 @@
 
 1. 在 Windows 10/11 x64 打开 WalkMic.exe。若缺少 VB-CABLE，点「下载驱动 ZIP」，直链失效时点「打开官网」前往 [VB-Audio](https://vb-audio.com/Cable/)。完整解压，以管理员身份运行 VBCABLE_Setup_x64.exe。安装完成并保存工作后，点「重启电脑」并确认。已有驱动可点「重新检测」。
 2. 重启后重新打开 WalkMic.exe。已包含 .NET 运行环境。若有多块网卡，选择和手机同一局域网的地址。只在可信专用网络允许 TCP 38577 入站，无需公网端口映射。
-3. 在电脑点 **手机配对**。在手机安装 WalkMic.apk，输入电脑窗口中的 IPv4，点 **开始传音**，允许麦克风和通知权限，输入六组配对码。配对码两分钟有效，成功一次即失效。
+3. 在手机安装 WalkMic.apk，输入电脑窗口中的 IPv4，点 **开始传音** 并授权。首次连接时，在电脑主窗口点 **允许**，再在手机点 **信任并传音**。两端各有 45 秒确认时间，不用输入配对码。以后直接点已保存的电脑即可。
 4. 在需要语音的程序中选 **CABLE Output (VB-Audio Virtual Cable)** 作为麦克风。接收端向 CABLE Input 送音。先用录音回放试听，回放音量从低开始。
 5. 第二台电脑也要单独配对。手机在「我的电脑」里保存别名、地址和图标，点卡片即可切换。地址改变时可在编辑中修改。
 
@@ -32,9 +32,9 @@
 
 ## 数据和配对
 
-电脑首次使用时生成本机证书及配对凭据，用 Windows 当前用户的数据保护功能保存至 %LOCALAPPDATA%\WalkMic。首次连接通过配对码校验 TLS 证书指纹前缀及一次性口令。后续连接核对完整指纹和此电脑的凭据。已配对手机共用该电脑的访问凭据。手机在应用私有存储中保留电脑列表、配对数据、音量和采集偏好。
+电脑首次使用时生成本机证书及配对凭据，用 Windows 当前用户的数据保护功能保存至 %LOCALAPPDATA%\WalkMic。首次连接采用首次使用时信任（TOFU）。电脑显示请求方 IP，收到允许后才下发凭据。手机确认后保存服务器证书指纹，重新连接成功后才开始采集。首次连接没有独立的身份校验，只在可信局域网内操作，拒绝陌生请求。后续连接核对完整指纹和此电脑的凭据。已配对手机共用该电脑的访问凭据。手机在应用私有存储中保留电脑列表、配对数据、音量和采集偏好。
 
-请勿分享配对码或配置文件。要撤销访问，请先停止传音，在电脑点「手机配对 → 撤销全部配对」。如果旧凭据失效，手机提示配对失败后再次连接，输入新码。使用可信局域网。项目没有经过独立安全审计。
+请勿分享配置文件。要撤销访问，请先停止传音，在电脑点「手机配对 → 撤销全部配对」。如果旧凭据失效，手机提示配对失败后再次连接并在两端确认。新设备请将两端都升级到 1.7.0 或更高版本。项目没有经过独立安全审计。
 
 ## 构建与测试
 
@@ -46,7 +46,7 @@ dotnet publish windows/Receiver.csproj -c Release --no-restore -o build
 ./build-android.ps1 -Sdk $env:ANDROID_HOME -Keystore $env:WALKMIC_KEYSTORE -PasswordFile $env:WALKMIC_PASSWORD_FILE
 ```
 
-在独立测试目录运行 build/WalkMic.exe --check-controls 可测试控件绑定。用 javac 编译 android/Link.java、android/Computers.java 和 tests 下两个 Java 文件。运行 app.walkmic.mobile.BookTest 测试历史记录。启动 WalkMic.exe --test 后，在同一工作目录运行 app.walkmic.mobile.Loopback，测试临时身份、配对、拒绝重用、重连与模拟音频收发。测试模式仅监听本机环回地址，写入短期测试码和诊断日志。
+在独立测试目录运行 build/WalkMic.exe --check-controls 可测试控件绑定。用 javac 编译 android/Link.java、android/Computers.java 和 tests 下两个 Java 文件。运行 app.walkmic.mobile.BookTest 测试历史记录。启动 WalkMic.exe --test 后，在同一工作目录运行 app.walkmic.mobile.Loopback，测试拒绝与允许新设备、拒绝错误凭据、重连与模拟音频收发。测试模式仅监听本机环回地址，使用临时身份并写入诊断日志。
 
 ## 许可
 

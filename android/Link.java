@@ -7,17 +7,34 @@ import java.security.cert.*;
 import javax.net.ssl.*;
 
 final class Link {
-  static final class Denied extends IOException {}
+  static final class Denied extends IOException {
+    Denied() {
+      super("授权已失效或电脑身份已变更，请重新连接并确认");
+    }
 
-  interface Store {
-    void save(String credential);
+    Denied(String message) {
+      super(message);
+    }
   }
 
-  static SSLSocket open(Socket raw, String ip, String credential, Store store) throws Exception {
-    boolean fresh = credential.matches("[0-9A-F]{16}[0-9]{8}");
-    if (!fresh && !credential.matches("[0-9A-F]{128}")) throw new Denied();
-    String expected = credential.substring(0, fresh ? 16 : 64);
+  // The enrollment connection exchanges credentials only, never audio.
+  static String enroll(Socket raw, String ip) throws Exception {
     String[] actual = {null};
+    try (SSLSocket s = dial(raw, ip, null, actual)) {
+      s.setSoTimeout(50000);
+      s.getOutputStream().write(3);
+      DataInputStream in = new DataInputStream(s.getInputStream());
+      if (in.read() != 7) throw new Denied("电脑未允许或已超时，请检查两端版本");
+      byte[] token = new byte[32];
+      in.readFully(token);
+      StringBuilder saved = new StringBuilder(actual[0]);
+      for (byte b : token) saved.append(String.format(java.util.Locale.ROOT, "%02X", b & 255));
+      return saved.toString();
+    }
+  }
+
+  private static SSLSocket dial(Socket raw, String ip, String expected, String[] actual)
+      throws Exception {
     raw.connect(new InetSocketAddress(ip, 38577), 3500);
     raw.setTcpNoDelay(true);
     raw.setSoTimeout(5000);
@@ -42,7 +59,8 @@ final class Link {
                 for (byte b : MessageDigest.getInstance("SHA-256").digest(chain[0].getEncoded()))
                   hex.append(String.format("%02X", b & 255));
                 actual[0] = hex.toString();
-                if (!actual[0].startsWith(expected)) throw new CertificateException();
+                if (expected != null && !actual[0].equals(expected))
+                  throw new CertificateException();
               } catch (Exception e) {
                 throw new CertificateException(e);
               }
@@ -54,28 +72,23 @@ final class Link {
     try {
       s.startHandshake();
     } catch (SSLException ex) {
-      if (actual[0] != null && !actual[0].startsWith(expected)) throw new Denied();
+      if (actual[0] != null && expected != null && !actual[0].equals(expected)) throw new Denied();
       throw ex;
     }
-    if (actual[0] == null || !actual[0].startsWith(expected)) throw new Denied();
+    if (actual[0] == null || expected != null && !actual[0].equals(expected)) throw new Denied();
+    return s;
+  }
+
+  static SSLSocket open(Socket raw, String ip, String credential) throws Exception {
+    if (!credential.matches("[0-9A-F]{128}")) throw new Denied();
+    SSLSocket s = dial(raw, ip, credential.substring(0, 64), new String[] {null});
     OutputStream out = s.getOutputStream();
     DataInputStream in = new DataInputStream(s.getInputStream());
-    if (fresh) {
-      out.write(1);
-      out.write(credential.substring(16).getBytes("US-ASCII"));
-      if (in.read() != 7) throw new Denied();
-      byte[] token = new byte[32];
-      in.readFully(token);
-      StringBuilder saved = new StringBuilder(actual[0]);
-      for (byte b : token) saved.append(String.format(java.util.Locale.ROOT, "%02X", b & 255));
-      store.save(saved.toString());
-    } else {
-      byte[] token = new byte[32];
-      for (int j = 0; j < 32; j++)
-        token[j] = (byte) Integer.parseInt(credential.substring(64 + j * 2, 66 + j * 2), 16);
-      out.write(2);
-      out.write(token);
-    }
+    byte[] token = new byte[32];
+    for (int j = 0; j < 32; j++)
+      token[j] = (byte) Integer.parseInt(credential.substring(64 + j * 2, 66 + j * 2), 16);
+    out.write(2);
+    out.write(token);
     int ack = in.read();
     if (ack == 0) throw new Denied();
     if (ack != 1) throw new IOException();

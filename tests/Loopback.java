@@ -5,32 +5,24 @@ import java.nio.file.*;
 
 public class Loopback {
   public static void main(String[] args) throws Exception {
-    String code = new String(Files.readAllBytes(Paths.get("test-pair.txt"))).trim();
-    String[] saved = {""};
-    String wrong = code.substring(0, 23) + (code.endsWith("0") ? "1" : "0");
+    String saved;
     try (Socket raw = new Socket()) {
-      Link.open(raw, "127.0.0.1", wrong, v -> {});
-      throw new AssertionError("Wrong code was accepted");
+      Link.enroll(raw, "127.0.0.1");
+      throw new AssertionError("Unauthorized request accepted");
+    } catch (Link.Denied expected) {
+    }
+    try (Socket raw = new Socket()) {
+      saved = Link.enroll(raw, "127.0.0.1");
+    }
+    if (saved.length() != 128) throw new AssertionError();
+    String wrong = saved.substring(0, 127) + (saved.endsWith("0") ? "1" : "0");
+    try (Socket raw = new Socket()) {
+      Link.open(raw, "127.0.0.1", wrong);
+      throw new AssertionError("Wrong credential accepted");
     } catch (Link.Denied expected) {
     }
     try (Socket raw = new Socket();
-        Socket s = Link.open(raw, "127.0.0.1", code, v -> saved[0] = v)) {
-      if (saved[0].length() != 128) throw new AssertionError();
-    }
-    try (Socket raw = new Socket()) {
-      Link.open(raw, "127.0.0.1", code, v -> {});
-      throw new AssertionError("Used code accepted twice");
-    } catch (Link.Denied expected) {
-    }
-    try (Socket raw = new Socket();
-        Socket s =
-            Link.open(
-                raw,
-                "127.0.0.1",
-                saved[0],
-                v -> {
-                  throw new AssertionError();
-                })) {
+        Socket s = Link.open(raw, "127.0.0.1", saved)) {
       byte[] data = new byte[1920];
       data[0] = 42;
       for (int i = 1; i <= 50; i++) {
@@ -43,6 +35,7 @@ public class Loopback {
       }
     }
     System.out.println(
-        "PASS: rejected wrong code, paired, denied reuse, reconnected, 50 frames, clean stop");
+        "PASS: denied unapproved device, approved device, rejected wrong credential, reconnected,"
+            + " 50 frames, clean stop");
   }
 }

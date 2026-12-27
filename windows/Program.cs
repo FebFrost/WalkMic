@@ -11,6 +11,31 @@ using NAudio.Wave;
 
 static class Program
 {
+    sealed class Request(string ip)
+    {
+        public readonly string Ip = ip;
+        public readonly TaskCompletionSource<bool> Decision = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+    static volatile Request? pending;
+    static int testRequests;
+    static bool Ask(TcpClient phone)
+    {
+        if (test) return ++testRequests == 2;
+        var request = new Request(((IPEndPoint)phone.Client.RemoteEndPoint!).Address.ToString());
+        pending = request;
+        try
+        {
+            long deadline = Environment.TickCount64 + 45000;
+            while (!end.IsCancellationRequested && Environment.TickCount64 < deadline)
+            {
+                if (phone.Client.Poll(0, SelectMode.SelectRead) && phone.Client.Available == 0) return false;
+                if (request.Decision.Task.Wait(120)) return request.Decision.Task.Result;
+            }
+            return false;
+        }
+        finally { pending = null; }
+    }
+
     static readonly CancellationTokenSource end = new();
     static readonly Clip clip = new(); static bool test; static bool idle;
     static string status = "正在检查虚拟声卡…";
@@ -149,7 +174,7 @@ static class Program
             try
             {
                 using var proc = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "shutdown.exe"), "/r /t 0")
-                    { UseShellExecute = false, CreateNoWindow = true });
+                { UseShellExecute = false, CreateNoWindow = true });
                 if (proc == null) throw new InvalidOperationException();
                 await proc.WaitForExitAsync();
                 result.Text = proc.ExitCode == 0 ? "已请求 Windows 重启。" : "重启请求失败，请从开始菜单重启。";
@@ -166,10 +191,34 @@ static class Program
             if (show) { online.Text = "●   需要驱动"; online.ForeColor = Color.Salmon; }
             else Tick();
         }
+        var allow = Btn(form, 598, 84, 118, "允许", "", true);
+        var reject = Btn(form, 728, 84, 126, "拒绝");
+        allow.Visible = reject.Visible = false;
+        Request? displayed = null;
+        void Respond(bool yes)
+        {
+            if (displayed != null && ReferenceEquals(displayed, pending))
+                displayed.Decision.TrySetResult(yes);
+        }
+        allow.Click += (_, _) => Respond(true);
+        reject.Click += (_, _) => Respond(false);
         Tick();
         button.Click += (_, _) => form.Close();
         using var timer = new System.Windows.Forms.Timer { Interval = 120 };
-        timer.Tick += (_, _) => { if (!missing && !end.IsCancellationRequested) { Tick(); info.Text = clip.Playing ? "正在回放，已暂停向虚拟麦克风送音" : status.Replace("\n", "       "); meter.Value = clip.Playing ? 0 : volume; pairButton.Enabled = address != ""; if (address != "") host.Text = "随行麦克风    /    " + address; } };
+        timer.Tick += (_, _) =>
+        {
+            if (missing || end.IsCancellationRequested) return;
+            Tick();
+            displayed = pending;
+            bool asking = displayed != null;
+            allow.Visible = reject.Visible = asking;
+            info.Width = asking ? 560 : 828;
+            info.Text = asking ? $"手机 {displayed!.Ip} 请求连接。只允许你刚发起的请求。"
+                : clip.Playing ? "正在回放，已暂停向虚拟麦克风送音" : status.Replace("\n", "       ");
+            meter.Value = clip.Playing ? 0 : volume;
+            pairButton.Enabled = address != "" && !asking;
+            if (address != "") host.Text = "随行麦克风    /    " + address;
+        };
         timer.Start();
         Task? job = null; bool closing = false;
         form.FormClosing += async (_, e) =>
@@ -211,9 +260,12 @@ static class Program
                 for (int i = 0; i < group.Length; i++)
                     for (int j = i + 1; j < group.Length; j++)
                         if (group[i].Bounds.IntersectsWith(group[j].Bounds))
-                            { File.WriteAllText("failed.log", $"Layout collision: {group[i].Text} {group[i].Bounds} / {group[j].Text} {group[j].Bounds}"); Environment.Exit(9); }
+                        { File.WriteAllText("failed.log", $"Layout collision: {group[i].Text} {group[i].Bounds} / {group[j].Text} {group[j].Bounds}"); Environment.Exit(9); }
             }
             CheckBounds(title, host, logo, online, pairButton, button, info, meter, left, right);
+            info.Width = 560;
+            CheckBounds(title, host, logo, online, pairButton, button, info, allow, reject, meter, left, right);
+            info.Width = 828;
             CheckBounds(title, host, logo, online, button, setup);
             foreach (Control container in new Control[] { left, right, setup })
                 CheckBounds(container.Controls.Cast<Control>().ToArray());
@@ -244,7 +296,7 @@ static class Program
         var auth = sandbox ?? pairing!;
         var cert = auth.Cert;
         var ip = test ? IPAddress.Loopback : chosen!;
-        if (test) { File.WriteAllText("test-pair.txt", auth.Issue()); end.CancelAfter(idle ? 700 : 30000); }
+        if (test) end.CancelAfter(idle ? 700 : 30000);
         using var devices = new MMDeviceEnumerator();
         using var cable = Cable(devices);
         if (cable == null && !test) throw new Exception("未找到 CABLE Input，请重启电脑后再试。");
@@ -252,7 +304,7 @@ static class Program
         using var registration = end.Token.Register(listener.Stop);
         while (!end.IsCancellationRequested)
         {
-            status = "等待手机连接   ·   TCP 38577\n首次连接请点「手机配对」。";
+            status = "等待手机连接   ·   TCP 38577\n在手机输入电脑地址，点「开始传音」。";
             try
             {
                 using var client = listener.AcceptTcpClient();
@@ -263,7 +315,14 @@ static class Program
                     timeout.CancelAfter(4000);
                     tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = cert }, timeout.Token).GetAwaiter().GetResult();
                 }
-                if (!auth.Accept(tls)) { tls.WriteByte(0); continue; }
+                int kind = tls.ReadByte();
+                if (kind == 3)
+                {
+                    if (Ask(client)) auth.Enroll(tls);
+                    else tls.WriteByte(0);
+                    continue;
+                }
+                if (kind != 2 || !auth.Authenticate(tls)) { tls.WriteByte(0); continue; }
                 var buffer = new BufferedWaveProvider(new WaveFormat(48000, 16, 1)) { BufferDuration = TimeSpan.FromMilliseconds(400) };
                 string mode = ""; using var player = test ? null : MicRoute.Start(cable!, buffer, out mode);
 

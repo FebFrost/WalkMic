@@ -109,52 +109,33 @@ public class Main extends Activity {
           1);
       return;
     }
-    if (!prefs.contains("auth." + host)) {
-      EditText field = new EditText(this);
-      field.setSingleLine();
-      field.setHint("输入 24 位配对码");
-      field.setInputType(
-          android.text.InputType.TYPE_CLASS_TEXT
-              | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-              | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-      field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-      AlertDialog dialog =
-          new AlertDialog.Builder(this)
-              .setTitle("配对 " + host)
-              .setMessage("在电脑点击「手机配对」，输入显示的六组字符。")
-              .setView(field)
-              .setPositiveButton("配对", null)
-              .setNegativeButton("取消", (d, w) -> restoreHost())
-              .create();
-      dialog.setOnCancelListener(d -> restoreHost());
-      dialog.show();
-      dialog
-          .getButton(AlertDialog.BUTTON_POSITIVE)
-          .setOnClickListener(
-              v -> {
-                String code =
-                    field
-                        .getText()
-                        .toString()
-                        .replaceAll("[\\s-]", "")
-                        .toUpperCase(java.util.Locale.ROOT);
-                if (!code.matches("[0-9A-F]{16}[0-9]{8}")) {
-                  field.setError("请检查六组配对码");
-                  return;
-                }
-                prefs.edit().putString("auth." + host, code).apply();
-                dialog.dismiss();
-                connect(host);
-              });
-      return;
-    }
     Intent intent = new Intent(this, Mic.class).putExtra("host", host);
     intent.setAction(host.equals(Mic.target) ? "retry" : "switch");
     startForegroundService(intent);
   }
 
-  void restoreHost() {
-    if (Mic.active) ip.setText(Mic.target);
+  AlertDialog trustDialog;
+  Mic.Trust displayed;
+
+  void checkTrust() {
+    Mic.Trust request = Mic.waiting;
+    if (request == displayed) return;
+    if (trustDialog != null) trustDialog.dismiss();
+    displayed = request;
+    if (request == null) return;
+    trustDialog =
+        new AlertDialog.Builder(this)
+            .setTitle("信任这台电脑？")
+            .setMessage("电脑地址 " + request.ip + "\n\n只有刚才在这台电脑上点过「允许」，才继续传音。以后连接这台电脑无需再次确认。")
+            .setPositiveButton("信任并传音", (d, w) -> request.answer(true))
+            .setNegativeButton("取消", (d, w) -> request.answer(false))
+            .setOnCancelListener(d -> request.answer(false))
+            .show();
+  }
+
+  protected void onDestroy() {
+    if (trustDialog != null) trustDialog.dismiss();
+    super.onDestroy();
   }
 
   void writeBook(Computers b, String old, String next, boolean migrating) {
@@ -312,6 +293,7 @@ public class Main extends Activity {
       new Runnable() {
         public void run() {
           computers();
+          checkTrust();
           if (!Mic.state.contentEquals(status.getText())) status.setText(Mic.state);
           status.setTextColor(Mic.active ? 0xff54e5c2 : 0xffb3c6d7);
           if (activeUI != Mic.active) {
@@ -393,7 +375,7 @@ public class Main extends Activity {
     rows = new LinearLayout(this);
     rows.setOrientation(1);
     root.addView(rows);
-    text("点电脑即可连接或切换。编辑中可改名、改地址或删除。", 13, pale).setPadding(0, dp(2), 0, dp(16));
+    text("首次连接请在电脑上点「允许」。点已保存的电脑即可切换。", 13, pale).setPadding(0, dp(2), 0, dp(16));
     box = new LinearLayout(this);
     box.setOrientation(1);
     box.setBackground(round(0xff182533, 20));

@@ -40,16 +40,16 @@ static class Program
             var b = new SoftButton { Text = text, Sign = sign, BackColor = primary ? mint : Skin.Field, ForeColor = primary ? Skin.Bg : Skin.Ink, Bounds = new Rectangle(x, y, w, 44) }; parent.Controls.Add(b); return b;
         }
         var logo = new PictureBox { Bounds = new Rectangle(26, 22, 54, 54), SizeMode = PictureBoxSizeMode.Zoom, Image = new Icon(Assembly.GetExecutingAssembly().GetManifestResourceStream("WalkMic.walk.ico")!, 64, 64).ToBitmap() }; form.Controls.Add(logo);
-        var title = Line(form, 95, 17, 287, 36, 25, Skin.Ink, "WalkMic", true);
-        var host = Line(form, 96, 52, 370, 26, 15, pale, "随行麦克风");
+        var title = Line(form, 95, 17, 287, 34, 25, Skin.Ink, "WalkMic", true);
+        var host = Line(form, 96, 52, 287, 26, 15, pale, "随行麦克风");
         var button = Btn(form, 712, 27, 142, "停止并退出");
-        var online = Line(form, 506, 29, 182, 38, 16, mint, "等待设备", true, true);
+        var online = Line(form, 543, 29, 149, 38, 16, mint, "等待设备", true, true);
         var pairButton = Btn(form, 395, 27, 132, "手机配对");
         pairButton.Enabled = false;
         pairButton.Click += (_, _) => pairing?.Show(form, address);
         var info = Line(form, 26, 88, 828, 39, 16, Skin.Ink);
         var meter = new LevelBar { Bounds = new Rectangle(28, 136, 824, 13) }; form.Controls.Add(meter);
-        Sheet Card(int x, string name) { var p = new Sheet { Bounds = new Rectangle(x, 175, 405, 396) }; form.Controls.Add(p); Line(p, 23, 13, 198, 38, 21, Skin.Ink, name, true); return p; }
+        Sheet Card(int x, string name) { var p = new Sheet { Bounds = new Rectangle(x, 175, 405, 396) }; form.Controls.Add(p); Line(p, 23, 13, 145, 38, 21, Skin.Ink, name, true); return p; }
         var left = Card(26, "语音处理"); var right = Card(449, "录音回放");
         var raw = Line(left, 174, 16, 206, 33, 14, mint, "", false, true);
         var clock = Line(right, 196, 16, 184, 33, 15, mint, "00:00 / 01:00", false, true);
@@ -118,10 +118,58 @@ static class Program
             online.ForeColor = clip.Recording ? Color.Salmon : clip.Online ? mint : pale;
             raw.ForeColor = Blast.Enabled ? Color.Salmon : mint; raw.Text = Blast.Enabled ? "喷麦模式  ·  降噪已关" : clip.Online ? $"输入 {Clean.Input} dBFS    ·    {(Clean.Threshold == -80 ? "噪声门已停用" : Clean.Open ? "放行" : "衰减中")}" : "等待音频";
         }
+        var setup = new Sheet { Bounds = new Rectangle(26, 99, 828, 472), Visible = false };
+        form.Controls.Add(setup);
+        Line(setup, 26, 12, 760, 40, 21, Skin.Ink, "未检测到 VB-CABLE 虚拟声卡", true);
+        Line(setup, 26, 80, 775, 29, 17, mint, "1    下载 Windows 驱动", true);
+        var download = Btn(setup, 26, 122, 202, "下载驱动 ZIP", "", true);
+        var website = Btn(setup, 242, 122, 166, "打开官网");
+        Line(setup, 426, 122, 380, 44, 15, pale, "直链失效时，请到官网选择 Windows 版。");
+        Line(setup, 26, 193, 775, 29, 17, mint, "2    解压并安装", true);
+        Line(setup, 26, 230, 775, 32, 16, Skin.Ink, "完整解压后，右键 VBCABLE_Setup_x64.exe，以管理员身份运行，点击 Install Driver。");
+        Line(setup, 26, 288, 775, 29, 17, mint, "3    安装完成后重启电脑", true);
+        Line(setup, 26, 324, 775, 36, 16, Skin.Ink, "请先保存工作，重启后再打开 WalkMic。如果已重启，请检查设备是否启用，再重新检测。");
+        var restart = Btn(setup, 26, 386, 202, "重启电脑…");
+        var retry = Btn(setup, 242, 386, 166, "重新检测");
+        var result = Line(setup, 426, 384, 375, 48, 15, pale);
+        const string home = "https://vb-audio.com/Cable/";
+        const string zip = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip";
+        void Browse(string url)
+        {
+            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+            catch { result.Text = "请在浏览器中访问 " + home; }
+        }
+        download.Click += (_, _) => Browse(zip);
+        website.Click += (_, _) => Browse(home);
+        restart.Click += async (_, _) =>
+        {
+            if (MessageBox.Show(form, "将立即重启整台电脑。请先完成安装并保存所有工作。\n\n确定现在重启 Windows 吗？",
+                "重启电脑", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            restart.Enabled = retry.Enabled = false;
+            try
+            {
+                using var proc = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "shutdown.exe"), "/r /t 0")
+                    { UseShellExecute = false, CreateNoWindow = true });
+                if (proc == null) throw new InvalidOperationException();
+                await proc.WaitForExitAsync();
+                result.Text = proc.ExitCode == 0 ? "已请求 Windows 重启。" : "重启请求失败，请从开始菜单重启。";
+            }
+            catch { result.Text = "无法请求重启，请从开始菜单重启。"; }
+            finally { if (!form.IsDisposed) restart.Enabled = retry.Enabled = true; }
+        };
+        bool missing = false;
+        void ShowSetup(bool show)
+        {
+            missing = show;
+            left.Visible = right.Visible = info.Visible = meter.Visible = pairButton.Visible = !show;
+            setup.Visible = show;
+            if (show) { online.Text = "●   需要驱动"; online.ForeColor = Color.Salmon; }
+            else Tick();
+        }
         Tick();
         button.Click += (_, _) => form.Close();
         using var timer = new System.Windows.Forms.Timer { Interval = 120 };
-        timer.Tick += (_, _) => { if (!end.IsCancellationRequested) { Tick(); info.Text = clip.Playing ? "正在回放，已暂停向虚拟麦克风送音" : status.Replace("\n", "       "); meter.Value = clip.Playing ? 0 : volume; pairButton.Enabled = address != ""; if (address != "") host.Text = "随行麦克风    /    " + address; } };
+        timer.Tick += (_, _) => { if (!missing && !end.IsCancellationRequested) { Tick(); info.Text = clip.Playing ? "正在回放，已暂停向虚拟麦克风送音" : status.Replace("\n", "       "); meter.Value = clip.Playing ? 0 : volume; pairButton.Enabled = address != ""; if (address != "") host.Text = "随行麦克风    /    " + address; } };
         timer.Start();
         Task? job = null; bool closing = false;
         form.FormClosing += async (_, e) =>
@@ -132,8 +180,9 @@ static class Program
             try { await job; } catch { }
             form.BeginInvoke(new Action(form.Close));
         };
-        form.Shown += async (_, _) =>
+        async Task InitializeAsync()
         {
+            if (job != null) return;
             try
             {
                 using (var devices = new MMDeviceEnumerator())
@@ -141,18 +190,37 @@ static class Program
                     using var current = Cable(devices);
                     if (current == null)
                     {
-                        status = "请先从 vb-audio.com/Cable/ 安装 VB-CABLE，重启电脑后再打开 WalkMic。";
+                        if (missing) result.Text = "仍未检测到已启用的 CABLE Input。";
+                        ShowSetup(true);
                         return;
                     }
                 }
+                ShowSetup(false);
                 chosen = Pairing.Choose();
                 pairing = new Pairing(false);
                 job = Task.Run(Run); await job;
             }
-            catch (Exception e) { status = "启动未完成。" + e.Message; }
-        };
+            catch (Exception e) { status = "启动未完成。" + e.Message; if (missing) result.Text = status; }
+        }
+        form.Shown += async (_, _) => await InitializeAsync();
+        retry.Click += async (_, _) => await InitializeAsync();
         if (uiTest)
         {
+            void CheckBounds(params Control[] group)
+            {
+                for (int i = 0; i < group.Length; i++)
+                    for (int j = i + 1; j < group.Length; j++)
+                        if (group[i].Bounds.IntersectsWith(group[j].Bounds))
+                            { File.WriteAllText("failed.log", $"Layout collision: {group[i].Text} {group[i].Bounds} / {group[j].Text} {group[j].Bounds}"); Environment.Exit(9); }
+            }
+            CheckBounds(title, host, logo, online, pairButton, button, info, meter, left, right);
+            CheckBounds(title, host, logo, online, button, setup);
+            foreach (Control container in new Control[] { left, right, setup })
+                CheckBounds(container.Controls.Cast<Control>().ToArray());
+            ShowSetup(true);
+            if (!missing || online.Text != "●   需要驱动") return 7;
+            ShowSetup(false);
+            if (missing || online.Text != "○   等待连接") return 8;
             var controls = left.Controls.OfType<Rail>().Concat(right.Controls.OfType<Rail>()).ToArray();
             var notes = new List<string>(); blast.Checked = true; if (!Blast.Enabled || controls.Count(r => !r.Enabled) != 2) return 5; blast.Checked = false; if (Blast.Enabled || controls.Any(r => !r.Enabled)) return 6;
             foreach (var r in controls)
@@ -235,15 +303,3 @@ static class Program
         }
     }
 }
-
-
-
-
-
-
-
-
-
-
-
-

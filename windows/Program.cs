@@ -1,0 +1,249 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Net.Security;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Reflection;
+using System.Text;
+using NAudio.CoreAudioApi;
+using NAudio.Wave;
+
+static class Program
+{
+    static readonly CancellationTokenSource end = new();
+    static readonly Clip clip = new(); static bool test; static bool idle;
+    static string status = "正在检查虚拟声卡…";
+    static int volume;
+    static string address = ""; static Pairing? pairing; static IPAddress? chosen;
+    static MMDevice? Cable(MMDeviceEnumerator devices) => devices.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active).FirstOrDefault(d => d.FriendlyName.Contains("CABLE Input", StringComparison.OrdinalIgnoreCase) && d.FriendlyName.Contains("VB-Audio", StringComparison.OrdinalIgnoreCase));
+    [STAThread]
+    static int Main(string[] args)
+    {
+        idle = args.Contains("--idle"); test = args.Contains("--test") || idle;
+        if (test)
+        {
+            try { Blast.Verify(); Gain.Verify(); Checks.Run(); Run(); return 0; }
+            catch (Exception e) { File.WriteAllText("failed.log", e.ToString()); return 1; }
+        }
+        using var singleton = new Mutex(true, @"Local\WalkMicPublic38577", out bool first);
+        bool uiTest = args.Contains("--check-controls"); if (!first && !uiTest) return 0;
+        ApplicationConfiguration.Initialize();
+        using var form = new ReceiverWindow { Text = "WalkMic  ·  随行麦克风", ClientSize = new Size(880, 594), BackColor = Skin.Bg, ForeColor = Skin.Ink, StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.FixedSingle, MaximizeBox = false, AutoScroll = true, Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!) };
+        var mint = Skin.Mint; var pale = Skin.Gray;
+        Label Line(Control parent, int x, int y, int w, int h, float size, Color c, string text = "", bool bold = false, bool right = false)
+        {
+            var l = new Label { Bounds = new Rectangle(x, y, w, h), Font = Skin.F(size, bold), ForeColor = c, Text = text, TextAlign = right ? ContentAlignment.MiddleRight : ContentAlignment.MiddleLeft, AutoEllipsis = true, UseMnemonic = false }; parent.Controls.Add(l); return l;
+        }
+        Button Btn(Control parent, int x, int y, int w, string text, string sign = "", bool primary = false)
+        {
+            var b = new SoftButton { Text = text, Sign = sign, BackColor = primary ? mint : Skin.Field, ForeColor = primary ? Skin.Bg : Skin.Ink, Bounds = new Rectangle(x, y, w, 44) }; parent.Controls.Add(b); return b;
+        }
+        var logo = new PictureBox { Bounds = new Rectangle(26, 22, 54, 54), SizeMode = PictureBoxSizeMode.Zoom, Image = new Icon(Assembly.GetExecutingAssembly().GetManifestResourceStream("WalkMic.walk.ico")!, 64, 64).ToBitmap() }; form.Controls.Add(logo);
+        var title = Line(form, 95, 17, 287, 36, 25, Skin.Ink, "WalkMic", true);
+        var host = Line(form, 96, 52, 370, 26, 15, pale, "随行麦克风");
+        var button = Btn(form, 712, 27, 142, "停止并退出");
+        var online = Line(form, 506, 29, 182, 38, 16, mint, "等待设备", true, true);
+        var pairButton = Btn(form, 395, 27, 132, "手机配对");
+        pairButton.Enabled = false;
+        pairButton.Click += (_, _) => pairing?.Show(form, address);
+        var info = Line(form, 26, 88, 828, 39, 16, Skin.Ink);
+        var meter = new LevelBar { Bounds = new Rectangle(28, 136, 824, 13) }; form.Controls.Add(meter);
+        Sheet Card(int x, string name) { var p = new Sheet { Bounds = new Rectangle(x, 175, 405, 396) }; form.Controls.Add(p); Line(p, 23, 13, 198, 38, 21, Skin.Ink, name, true); return p; }
+        var left = Card(26, "语音处理"); var right = Card(449, "录音回放");
+        var raw = Line(left, 174, 16, 206, 33, 14, mint, "", false, true);
+        var clock = Line(right, 196, 16, 184, 33, 15, mint, "00:00 / 01:00", false, true);
+        var dir = uiTest ? Environment.CurrentDirectory : Pairing.Folder; string settings = Path.Combine(dir, "filter.txt");
+        try { var parts = File.ReadAllLines(settings); Clean.Strength = Math.Clamp(int.Parse(parts[0]), 0, 100); Clean.Threshold = Math.Clamp(int.Parse(parts[1]), -80, -20); } catch { }
+        Gain.Db = Gain.Load();
+        void Save() { if (uiTest) return; try { File.WriteAllLines(settings, new[] { Clean.Strength.ToString(), Clean.Threshold.ToString() }); File.WriteAllText(Gain.FileName, Gain.Db.ToString()); } catch { title.Text = "设置未保存"; } }
+        void Slide(Control parent, int y, string name, int min, int max, int initial, Func<int, string> label, Action<int> change)
+        {
+            Line(parent, 23, y, 180, 26, 16, Skin.Ink, name);
+            var caption = Line(parent, 211, y, 169, 26, 16, mint, label(initial), true, true);
+            var slider = new Rail { Bounds = new Rectangle(16, y + 29, 373, 34), Minimum = min, Maximum = max, LargeChange = 3, Value = initial, BackColor = Skin.Panel, AccessibleName = name };
+            slider.Tag = caption; parent.Controls.Add(slider); slider.ValueChanged += (_, _) => { change(slider.Value); caption.Text = label(slider.Value); };
+        }
+        Slide(left, 82, "麦克风增益", -12, 36, Gain.Db, v => $"{v:+0;-0;0} dB", v => { Gain.Db = v; Save(); });
+        Slide(left, 165, "降噪强度", 0, 100, Clean.Strength, v => $"{v}%", v => { Clean.Strength = v; Save(); });
+        Slide(left, 248, "开门阈值", -80, -20, Clean.Threshold, v => v == -80 ? "关闭" : $"{v} dBFS", v => { Clean.Threshold = v; Save(); });
+        var blast = new CheckBox { Bounds = new Rectangle(24, 316, 357, 34), Text = "  我的麦很炸吗？   ·   喷麦模式", Font = Skin.F(16, true), ForeColor = Skin.Ink, BackColor = Skin.Panel, Cursor = Cursors.Hand, AutoSize = false, UseVisualStyleBackColor = false };
+        left.Controls.Add(blast);
+        var hint = Line(left, 23, 351, 364, 31, 14, pale, "开启后大幅增响，跳过降噪和噪声门。");
+        blast.CheckedChanged += (_, _) =>
+        {
+            Blast.Enabled = blast.Checked;
+            blast.ForeColor = hint.ForeColor = blast.Checked ? Color.Salmon : pale;
+            hint.Text = blast.Checked ? "喷麦中   ·   增益可调，取消勾选恢复正常" : "开启后大幅增响，跳过降噪和噪声门。";
+            foreach (var rail in left.Controls.OfType<Rail>()) if (rail.AccessibleName != "麦克风增益") { rail.Enabled = !blast.Checked; rail.Invalidate(); }
+        }; var record = Btn(right, 24, 85, 171, "录音", "rec", true); var play = Btn(right, 209, 85, 171, "回放", "play");
+        var notice = Line(right, 23, 133, 360, 33, 14, pale);
+        Line(right, 23, 171, 360, 26, 16, Skin.Ink, "回放设备");
+        var outputs = new Picker { Location = new Point(24, 201), Size = new Size(356, 35), DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Skin.Field, ForeColor = Skin.Ink, Font = Skin.F(16), DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 28, AccessibleName = "回放设备" };
+        outputs.DrawItem += (_, e) => { using var brush = new SolidBrush((e.State & DrawItemState.Selected) != 0 ? Skin.Track : Skin.Field); e.Graphics.FillRectangle(brush, e.Bounds); TextRenderer.DrawText(e.Graphics, e.Index < 0 ? "选择耳机或扬声器" : outputs.Items[e.Index]!.ToString(), outputs.Font, e.Bounds, Skin.Ink, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine); };
+        right.Controls.Add(outputs);
+
+        var ids = new List<string>();
+        void RefreshDevices()
+        {
+            string last = outputs.SelectedIndex >= 0 ? ids[outputs.SelectedIndex] : "";
+            ids.Clear(); outputs.Items.Clear();
+            try
+            {
+                using var e = new MMDeviceEnumerator();
+                foreach (var d in e.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active))
+                {
+                    using (d) { if (Clip.Allowed(d)) { ids.Add(d.ID); outputs.Items.Add(d.FriendlyName); } }
+                }
+                if (ids.Contains(last)) outputs.SelectedIndex = ids.IndexOf(last);
+                else if (last == "") { using var d = e.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia); outputs.SelectedIndex = ids.IndexOf(d.ID); }
+            }
+            catch { }
+        }
+        RefreshDevices(); outputs.DropDown += (_, _) => RefreshDevices();
+        Slide(right, 248, "回放音量", 0, 100, clip.Level, v => $"{v}%", v => clip.Level = v);
+        Line(right, 23, 325, 360, 50, 14, pale, "回放期间麦克风静音。请从低音量开始试听。\n录音仅保留最近一段，退出即清除。"); string error = "";
+        record.Click += (_, _) => { error = ""; if (clip.Recording) clip.Finish(); else clip.Start(); };
+        play.Click += (_, _) => { error = ""; if (clip.Playing) clip.Stop(); else if (outputs.SelectedIndex >= 0) try { clip.Play(ids[outputs.SelectedIndex]); } catch { error = "播放失败，请检查耳机并重新选择设备。"; } };
+        void Tick()
+        {
+            if (clip.Ended) clip.Stop();
+            record.Enabled = clip.Online && !clip.Playing; play.Enabled = !clip.Recording && clip.Size > 0 && outputs.SelectedIndex >= 0;
+            outputs.Enabled = !clip.Playing;
+            record.Text = clip.Recording ? "停止录音" : clip.Size > 0 ? "重新录音" : "录音";
+            play.Text = clip.Playing ? "停止回放" : "回放";
+            notice.Text = error != "" ? error : clip.Playing ? $"正在播放    {clip.Position / 96000.0:0.0} / {clip.Size / 96000.0:0.0} 秒" : clip.Recording ? $"正在录音    {clip.Size / 96000.0:0.0} / 60 秒" : outputs.SelectedIndex < 0 ? "请在下方选择回放设备" : clip.Size > 0 ? $"录音已就绪    {clip.Size / 96000.0:0.0} 秒" : "录制处理后的声音，最长 60 秒";
+            clock.Text = TimeSpan.FromSeconds((clip.Playing ? clip.Position : clip.Size) / 96000).ToString(@"mm\:ss") + " / " + TimeSpan.FromSeconds(clip.Playing ? clip.Size / 96000 : 60).ToString(@"mm\:ss");
+            online.Text = clip.Playing ? "●   正在回放" : clip.Recording ? "●   正在录音" : clip.Online ? "●   已连接" : "○   等待连接";
+            online.ForeColor = clip.Recording ? Color.Salmon : clip.Online ? mint : pale;
+            raw.ForeColor = Blast.Enabled ? Color.Salmon : mint; raw.Text = Blast.Enabled ? "喷麦模式  ·  降噪已关" : clip.Online ? $"输入 {Clean.Input} dBFS    ·    {(Clean.Threshold == -80 ? "噪声门已停用" : Clean.Open ? "放行" : "衰减中")}" : "等待音频";
+        }
+        Tick();
+        button.Click += (_, _) => form.Close();
+        using var timer = new System.Windows.Forms.Timer { Interval = 120 };
+        timer.Tick += (_, _) => { if (!end.IsCancellationRequested) { Tick(); info.Text = clip.Playing ? "正在回放，已暂停向虚拟麦克风送音" : status.Replace("\n", "       "); meter.Value = clip.Playing ? 0 : volume; pairButton.Enabled = address != ""; if (address != "") host.Text = "随行麦克风    /    " + address; } };
+        timer.Start();
+        Task? job = null; bool closing = false;
+        form.FormClosing += async (_, e) =>
+        {
+            if (job == null || job.IsCompleted) return;
+            e.Cancel = true; if (closing) return; closing = true;
+            timer.Stop(); record.Enabled = play.Enabled = false; clip.Finish(); clip.Stop(); button.Enabled = false; info.Text = "正在停止传音并释放设备…"; end.Cancel();
+            try { await job; } catch { }
+            form.BeginInvoke(new Action(form.Close));
+        };
+        form.Shown += async (_, _) =>
+        {
+            try
+            {
+                using (var devices = new MMDeviceEnumerator())
+                {
+                    using var current = Cable(devices);
+                    if (current == null)
+                    {
+                        status = "请先从 vb-audio.com/Cable/ 安装 VB-CABLE，重启电脑后再打开 WalkMic。";
+                        return;
+                    }
+                }
+                chosen = Pairing.Choose();
+                pairing = new Pairing(false);
+                job = Task.Run(Run); await job;
+            }
+            catch (Exception e) { status = "启动未完成。" + e.Message; }
+        };
+        if (uiTest)
+        {
+            var controls = left.Controls.OfType<Rail>().Concat(right.Controls.OfType<Rail>()).ToArray();
+            var notes = new List<string>(); blast.Checked = true; if (!Blast.Enabled || controls.Count(r => !r.Enabled) != 2) return 5; blast.Checked = false; if (Blast.Enabled || controls.Any(r => !r.Enabled)) return 6;
+            foreach (var r in controls)
+            {
+                foreach (int x in new[] { 12, 186, 361, 75 })
+                {
+                    r.SetPoint(x);
+                    var actual = r.AccessibleName switch { "麦克风增益" => Gain.Db, "降噪强度" => Clean.Strength, "开门阈值" => Clean.Threshold, _ => clip.Level };
+                    string label = ((Label)r.Tag!).Text;
+                    notes.Add($"{r.AccessibleName} {x} {actual} {label}");
+                    if (actual != r.Value || (!label.Contains(actual.ToString()) && label != "关闭")) return 2;
+                }
+            }
+            File.WriteAllLines("controls.log", notes); return controls.Length == 4 ? 0 : 3;
+        }
+        Application.Run(form); pairing?.Dispose(); clip.Dispose(); return 0;
+    }
+    static void Run()
+    {
+        using var sandbox = test ? new Pairing(true) : null;
+        var auth = sandbox ?? pairing!;
+        var cert = auth.Cert;
+        var ip = test ? IPAddress.Loopback : chosen!;
+        if (test) { File.WriteAllText("test-pair.txt", auth.Issue()); end.CancelAfter(idle ? 700 : 30000); }
+        using var devices = new MMDeviceEnumerator();
+        using var cable = Cable(devices);
+        if (cable == null && !test) throw new Exception("未找到 CABLE Input，请重启电脑后再试。");
+        using var listener = new TcpListener(ip, 38577); listener.Start(5); address = ip.ToString();
+        using var registration = end.Token.Register(listener.Stop);
+        while (!end.IsCancellationRequested)
+        {
+            status = "等待手机连接   ·   TCP 38577\n首次连接请点「手机配对」。";
+            try
+            {
+                using var client = listener.AcceptTcpClient();
+                client.ReceiveTimeout = 2000; client.SendTimeout = 2000; client.NoDelay = true;
+                using var tls = new SslStream(client.GetStream());
+                using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(end.Token))
+                {
+                    timeout.CancelAfter(4000);
+                    tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = cert }, timeout.Token).GetAwaiter().GetResult();
+                }
+                if (!auth.Accept(tls)) { tls.WriteByte(0); continue; }
+                var buffer = new BufferedWaveProvider(new WaveFormat(48000, 16, 1)) { BufferDuration = TimeSpan.FromMilliseconds(400) };
+                string mode = ""; using var player = test ? null : MicRoute.Start(cable!, buffer, out mode);
+
+                tls.WriteByte(1);
+                var blastFx = new Blast(); var clean = new Clean(); var gain = new Gain(); var data = new byte[1920]; int frames = 0, peak = 0;
+                try
+                {
+                    while (true)
+                    {
+                        tls.ReadExactly(data);
+                        if (buffer.BufferedDuration.TotalMilliseconds > 180) buffer.ClearBuffer();
+                        blastFx.Cache(data); if (!test) clean.Apply(data); peak = Math.Max(peak, blastFx.Apply(data, gain.Apply(data))); clip.Online = true; clip.Push(data); buffer.AddSamples(data, 0, data.Length);
+                        if (++frames == 5) player?.Play();
+
+                        if (frames % 10 == 0)
+                        {
+                            double db = 20 * Math.Log10(Math.Max(1, peak) / 32768.0); volume = Math.Clamp((int)((db + 60) * 100 / 60), 0, 100); peak = 0; status = $"正在传音    {TimeSpan.FromSeconds(frames / 50)}\n输出峰值 {db:0.0} dBFS   ·   48 kHz   ·   {mode}";
+                            if (test && frames == 50) end.Cancel();
+                            if (end.IsCancellationRequested)
+                            {
+                                tls.WriteByte(3); int ack = tls.ReadByte();
+                                if (test && (ack != 0 || BitConverter.ToInt16(data, 0) != 42)) throw new Exception("Invalid ACK");
+                                break;
+                            }
+                            tls.WriteByte(2);
+                        }
+                        if (frames > 5 && player != null && player.PlaybackState == PlaybackState.Stopped) throw new Exception("音频设备已停止");
+                    }
+                }
+                finally { clip.Online = false; clip.Finish(); player?.Stop(); buffer.ClearBuffer(); volume = 0; }
+            }
+            catch (Exception e)
+            {
+                if (test && e is EndOfStreamException && !end.IsCancellationRequested) continue; if (test && (!end.IsCancellationRequested || e is not (SocketException or ObjectDisposedException))) throw;
+                if (!end.IsCancellationRequested) { status = "已断开。" + e.Message; end.Token.WaitHandle.WaitOne(750); }
+            }
+        }
+    }
+}
+
+
+
+
+
+
+
+
+
+
+
+

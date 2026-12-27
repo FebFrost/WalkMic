@@ -41,7 +41,55 @@ static class Program
     static string status = "正在检查虚拟声卡…";
     static int volume;
     static string address = ""; static Pairing? pairing; static IPAddress? chosen;
-    static MMDevice? Cable(MMDeviceEnumerator devices) => devices.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active).FirstOrDefault(d => d.FriendlyName.Contains("CABLE Input", StringComparison.OrdinalIgnoreCase) && d.FriendlyName.Contains("VB-Audio", StringComparison.OrdinalIgnoreCase));
+    enum CableIssue { Missing, Remote, Disabled, Unavailable }
+
+    static bool StandardInput(string name, string description, string device) =>
+        device.Contains("VB-Audio", StringComparison.OrdinalIgnoreCase) &&
+        (description.Equals("CABLE Input", StringComparison.OrdinalIgnoreCase) ||
+         name.Contains("CABLE Input", StringComparison.OrdinalIgnoreCase));
+
+    static bool IsCable(MMDevice d)
+    {
+        string name = d.FriendlyName;
+        string device = d.DeviceFriendlyName;
+        if (StandardInput(name, "", device)) return true;
+        if (!device.Contains("VB-Audio", StringComparison.OrdinalIgnoreCase)) return false;
+        var key = PropertyKeys.PKEY_Device_DeviceDesc;
+        return d.Properties.Contains(key) && StandardInput(name, d.Properties[key].Value as string ?? "", device);
+    }
+
+    static MMDevice? Cable(MMDeviceEnumerator devices) =>
+        devices.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active).FirstOrDefault(IsCable);
+
+    static bool DriverPresent()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                @"SYSTEM\CurrentControlSet\Services\VBAudioVACMME\Enum");
+            return key?.GetValue("Count") is int count && count > 0;
+        }
+        catch (UnauthorizedAccessException) { return false; }
+        catch (System.Security.SecurityException) { return false; }
+        catch (IOException) { return false; }
+    }
+
+    static CableIssue Classify(bool installed, bool remote, bool disabled) =>
+        disabled ? CableIssue.Disabled : !installed ? CableIssue.Missing :
+        remote ? CableIssue.Remote : CableIssue.Unavailable;
+
+    static CableIssue Diagnose(MMDeviceEnumerator devices)
+    {
+        bool installed = DriverPresent(), disabled = false;
+        foreach (var endpoint in devices.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.All))
+        {
+            using var d = endpoint;
+            if (!IsCable(d)) continue;
+            installed = true;
+            disabled |= d.State == DeviceState.Disabled;
+        }
+        return Classify(installed, SystemInformation.TerminalServerSession, disabled);
+    }
     [STAThread]
     static int Main(string[] args)
     {
@@ -145,7 +193,7 @@ static class Program
         }
         var setup = new Sheet { Bounds = new Rectangle(26, 99, 828, 472), Visible = false };
         form.Controls.Add(setup);
-        Line(setup, 26, 12, 760, 40, 21, Skin.Ink, "未检测到 VB-CABLE 虚拟声卡", true);
+        var heading = Line(setup, 26, 12, 760, 40, 21, Skin.Ink, "未检测到 VB-CABLE 虚拟声卡", true);
         Line(setup, 26, 80, 775, 29, 17, mint, "1    下载 Windows 驱动", true);
         var download = Btn(setup, 26, 122, 202, "下载驱动 ZIP", "", true);
         var website = Btn(setup, 242, 122, 166, "打开官网");
@@ -155,6 +203,9 @@ static class Program
         Line(setup, 26, 288, 775, 29, 17, mint, "3    安装完成后重启电脑", true);
         Line(setup, 26, 324, 775, 36, 16, Skin.Ink, "请先保存工作，重启后再打开 WalkMic。如果已重启，请检查设备是否启用，再重新检测。");
         var restart = Btn(setup, 26, 386, 202, "重启电脑…");
+        var installSteps = setup.Controls.Cast<Control>().Where(c => c != heading).ToArray();
+        var guide = Line(setup, 26, 80, 774, 270, 17, Skin.Ink);
+        guide.Visible = false;
         var retry = Btn(setup, 242, 386, 166, "重新检测");
         var result = Line(setup, 426, 384, 375, 48, 15, pale);
         const string home = "https://vb-audio.com/Cable/";
@@ -183,13 +234,32 @@ static class Program
             finally { if (!form.IsDisposed) restart.Enabled = retry.Enabled = true; }
         };
         bool missing = false;
-        void ShowSetup(bool show)
+        void ShowSetup(bool show, CableIssue issue = CableIssue.Missing)
         {
             missing = show;
             left.Visible = right.Visible = info.Visible = meter.Visible = pairButton.Visible = !show;
             setup.Visible = show;
-            if (show) { online.Text = "●   需要驱动"; online.ForeColor = Color.Salmon; }
-            else Tick();
+            if (!show) { Tick(); return; }
+            bool install = issue == CableIssue.Missing;
+            foreach (var step in installSteps) step.Visible = install;
+            guide.Visible = !install;
+            retry.Left = install ? 242 : 26;
+            online.ForeColor = Color.Salmon;
+            (online.Text, heading.Text, guide.Text) = issue switch
+            {
+                CableIssue.Remote => ("●   远程桌面", "已检测到 VB-CABLE，远程会话无法使用 CABLE Input",
+                    "远程音频重定向可能隐藏了主机声卡。可以直接在主机上登录，或按以下步骤调整。\n\n" +
+                    "1    在发起连接的电脑上打开「远程桌面连接」→「显示选项」→「本地资源」。\n\n" +
+                    "2    在「远程音频」设置中，选「在远程计算机上播放」，录音选「不录制」。\n\n" +
+                    "3    断开后用新设置重新连接，再点「重新检测」。声音将从主机播放。"),
+                CableIssue.Disabled => ("●   设备已禁用", "已检测到 VB-CABLE，CABLE Input 已禁用",
+                    "按 Win + R，输入 mmsys.cpl 并回车。在「播放」中右键空白处，勾选「显示禁用的设备」。\n\n" +
+                    "右键 CABLE Input，选择「启用」，再回到这里点「重新检测」。"),
+                CableIssue.Unavailable => ("●   设备不可用", "已检测到 VB-CABLE，CABLE Input 暂不可用",
+                    "在 Windows 声音设置中检查播放设备 CABLE Input 是否可用。\n\n" +
+                    "如果刚装好驱动，请先保存工作并重启电脑。若已重启，请检查设备管理器里的驱动状态。"),
+                _ => ("●   需要驱动", "未检测到 VB-CABLE 虚拟声卡", "")
+            };
         }
         var allow = Btn(form, 598, 84, 118, "允许", "", true);
         var reject = Btn(form, 728, 84, 126, "拒绝");
@@ -239,8 +309,8 @@ static class Program
                     using var current = Cable(devices);
                     if (current == null)
                     {
-                        if (missing) result.Text = "仍未检测到已启用的 CABLE Input。";
-                        ShowSetup(true);
+                        result.Text = missing ? "仍未检测到已启用的 CABLE Input。" : "";
+                        ShowSetup(true, Diagnose(devices));
                         return;
                     }
                 }
@@ -267,9 +337,25 @@ static class Program
             CheckBounds(title, host, logo, online, pairButton, button, info, allow, reject, meter, left, right);
             info.Width = 828;
             CheckBounds(title, host, logo, online, button, setup);
-            foreach (Control container in new Control[] { left, right, setup })
-                CheckBounds(container.Controls.Cast<Control>().ToArray());
+            if (!StandardInput("自定义", "CABLE Input", "VB-Audio Virtual Cable") ||
+                StandardInput("CABLE In 16ch", "CABLE In 16ch", "VB-Audio Virtual Cable") ||
+                StandardInput("CABLE Input", "", "Realtek")) return 10;
+            if (Classify(true, true, false) != CableIssue.Remote ||
+                Classify(true, false, true) != CableIssue.Disabled ||
+                Classify(true, false, false) != CableIssue.Unavailable ||
+                Classify(false, false, false) != CableIssue.Missing) return 11;
+            using (var probe = new MMDeviceEnumerator())
+            using (var current = Cable(probe))
+                File.WriteAllText("device.log", current == null ? Diagnose(probe).ToString() : "Active");
+            foreach (var reason in new[] { CableIssue.Remote, CableIssue.Disabled, CableIssue.Unavailable })
+            {
+                ShowSetup(true, reason);
+                CheckBounds(heading, guide, retry, result);
+                if (guide.Text.Length == 0 || online.Text.Contains("需要驱动")) return 12;
+            }
             ShowSetup(true);
+            foreach (Control container in new Control[] { left, right, setup })
+                CheckBounds(container.Controls.Cast<Control>().Where(c => c != guide).ToArray());
             if (!missing || online.Text != "●   需要驱动") return 7;
             ShowSetup(false);
             if (missing || online.Text != "○   等待连接") return 8;
@@ -299,7 +385,7 @@ static class Program
         if (test) end.CancelAfter(idle ? 700 : 30000);
         using var devices = new MMDeviceEnumerator();
         using var cable = Cable(devices);
-        if (cable == null && !test) throw new Exception("未找到 CABLE Input，请重启电脑后再试。");
+        if (cable == null && !test) throw new Exception("CABLE Input 已不可用，请检查播放设备后重新打开 WalkMic。");
         using var listener = new TcpListener(ip, 38577); listener.Start(5); address = ip.ToString();
         using var registration = end.Token.Register(listener.Stop);
         while (!end.IsCancellationRequested)

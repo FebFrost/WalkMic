@@ -36,6 +36,15 @@
 - 点通知正文回到应用，断线后可选「重新连接」。点「停止传音」或关闭电脑接收端可停止。意外断线会自动重试约一分钟。
 - 连接不上时，检查访客网络隔离、VPN、网卡、防火墙和两端版本。每台电脑同时接收一部手机。开始传音后若有其他程序也要播放到 CABLE Input，请留意独占模式冲突。
 
+## 排查断续和掉线
+
+两端升级到 1.8.0 后自动记录。电脑点「日志」查看最近 300 行，点「刷新」更新。出现断续时记下大致时间，掉线后让手机重新连上同一台电脑一次，再点「导出日志」。时间使用 UTC，两端通过方括号内的会话编号对应，无需手动校时。
+
+- 每 50 帧（正常约 1 秒）汇总一次。手机记录采集、发送、等电脑回应的最大耗时。电脑记录最大到帧间隔、缓冲峰值、补静音、清缓冲及噪声门关闭、回放静音的时长。
+- 「补静音」表示播放时数据不够，「清缓冲」表示积压超过 180 毫秒后丢弃旧音频。「门限关闭」在安静时属正常，讲话时持续关闭可尝试调低开门阈值。单个指标无法确定故障原因。
+- 「手机补传」记录上次传音的结束阶段、错误类型和末段统计。手机按电脑证书保存最近一次报告，经认证后补传，电脑确认接收后替换。若系统突然结束进程，可能只留下开始标记，无法判断具体原因。旧版连接没有双端诊断。
+- 诊断文件在 %LOCALAPPDATA%\WalkMic\diagnostics.log，约 4 MiB 轮换，保留上一份 .old。导出包含两份中的所有会话。诊断日志不含音频、IP、电脑别名或配对凭据，仅保存在本机及配对手机上，不自动上传到互联网。反馈时只分享导出的文本。
+
 ## 数据和配对
 
 电脑首次使用时生成本机证书及配对凭据，用 Windows 当前用户的数据保护功能保存至 %LOCALAPPDATA%\WalkMic。首次连接采用首次使用时信任（TOFU）。电脑显示请求方 IP，收到允许后才下发凭据。手机确认后保存服务器证书指纹，重新连接成功后才开始采集。首次连接没有独立的身份校验，只在可信局域网内操作，拒绝陌生请求。后续连接核对完整指纹和此电脑的凭据。已配对手机共用该电脑的访问凭据。手机在应用私有存储中保留电脑列表、配对数据、音量和采集偏好。
@@ -52,7 +61,7 @@ dotnet publish windows/Receiver.csproj -c Release --no-restore -o build
 ./build-android.ps1 -Sdk $env:ANDROID_HOME -Keystore $env:WALKMIC_KEYSTORE -PasswordFile $env:WALKMIC_PASSWORD_FILE
 ```
 
-在独立测试目录运行 build/WalkMic.exe --check-controls 可测试控件绑定。用 javac 编译 android/Link.java、android/Computers.java 和 tests 下两个 Java 文件。运行 app.walkmic.mobile.BookTest 测试历史记录。启动 WalkMic.exe --test 后，在同一工作目录运行 app.walkmic.mobile.Loopback，测试拒绝与允许新设备、拒绝错误凭据、重连与模拟音频收发。测试模式仅监听本机环回地址，使用临时身份并写入诊断日志。
+在独立测试目录运行 build/WalkMic.exe --check-controls 可测试控件绑定。用 javac 编译 android/Link.java、android/Telemetry.java、android/Computers.java 和 tests 下两个 Java 文件。运行 app.walkmic.mobile.BookTest 测试历史记录。启动 WalkMic.exe --test 后，在同一工作目录运行 app.walkmic.mobile.Loopback，测试拒绝与允许新设备、拒绝错误凭据、重连与模拟音频收发。测试模式仅监听本机环回地址，使用临时身份并写入诊断日志。
 
 ## 许可
 

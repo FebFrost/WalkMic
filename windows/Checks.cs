@@ -4,6 +4,13 @@ static class Checks
 {
     public static void Run()
     {
+        var buffer = new NAudio.Wave.BufferedWaveProvider(new NAudio.Wave.WaveFormat(48000, 16, 1)) { ReadFully = false };
+        var route = new StreamStats(buffer);
+        var bytes = Enumerable.Repeat((byte)42, 1920).ToArray();
+        buffer.AddSamples(bytes, 0, 960);
+        if (route.Read(bytes, 0, bytes.Length) != bytes.Length || bytes.Take(960).Any(x => x != 42) ||
+            bytes.Skip(960).Any(x => x != 0)) throw new Exception("Underrun padding");
+        route.Report("补零测试");
         double Measure(int strength, int threshold, int freq, int amplitude)
         {
             Clean.Strength = strength; Clean.Threshold = threshold;

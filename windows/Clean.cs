@@ -9,8 +9,10 @@ sealed class Clean
     readonly BiQuadFilter high = BiQuadFilter.HighPassFilter(48000, 90, .707f);
     float gate = 1; int hold;
     public Clean() { for (int i = 0; i < 960; i++) win[i] = MathF.Sin(MathF.PI * (i + .5f) / 960); Array.Fill(mask, 1); }
+    public int ClosedMs { get; private set; }
     public void Apply(byte[] data)
     {
+        ClosedMs = 0;
         var pcm = MemoryMarshal.Cast<byte, short>(data);
         for (int off = 0; off < 960; off += 480)
         {
@@ -27,6 +29,7 @@ sealed class Clean
             float db = (float)(10 * Math.Log10((energy / 480 + 0.001) / 1073741824.0)); Input = Math.Max(-90, (int)Math.Round(db));
             if (th <= -80 || db >= th) hold = 20; else if (hold > 0) hold--;
             bool open = hold > 0; Open = open;
+            if (!open) ClosedMs += 10;
             FastFourierTransform.FFT(true, 10, fft);
             for (int k = 0; k <= 512; k++)
             {

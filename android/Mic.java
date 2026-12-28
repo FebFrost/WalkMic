@@ -203,9 +203,13 @@ public class Mic extends Service {
     long last = SystemClock.elapsedRealtime();
     boolean timeout = false;
     int serial = 0;
+    String legacy = "";
+    SharedPreferences reports = getSharedPreferences("diagnostics", MODE_PRIVATE);
     while (running) {
       AudioRecord rec = null;
-      String destination;
+      String destination = "", reportKey = "";
+      Telemetry log = null;
+      boolean pcStopped = false;
       try (Socket raw = new Socket()) {
         synchronized (guard) {
           if (!running) return;
@@ -244,7 +248,20 @@ public class Mic extends Service {
             }
             continue;
           }
-          s = Link.open(raw, destination, credential);
+          reportKey = credential.substring(0, 64);
+          boolean enhanced = !legacy.equals(reportKey);
+          s = Link.open(raw, destination, credential, enhanced);
+          if (enhanced) {
+            Telemetry current = new Telemetry();
+            current.begin(s, reports.getString(reportKey, ""), reports.getInt(reportKey + ".tries", 0));
+            log = current;
+            // Replace only after the same pinned PC acknowledges the previous report.
+            reports.edit().putString(reportKey, log.snapshot(Telemetry.ACTIVE))
+                .remove(reportKey + ".tries").apply();
+          }
+        } catch (Link.Legacy old) {
+          legacy = reportKey;
+          continue;
         } catch (Link.Denied denied) {
           synchronized (guard) {
             if (serial != generation) continue;
@@ -282,11 +299,20 @@ public class Mic extends Service {
         int count = 0;
         show("已连接  ·  正在传音", false, serial);
         while (running) {
+          if (log != null) log.phase = Telemetry.READ;
+          long started = SystemClock.elapsedRealtime();
           int pos = 0;
           while (pos < 1920) {
             int n = rec.read(frame, pos, 1920 - pos);
-            if (n <= 0) throw new IllegalStateException();
+            if (n <= 0) {
+              if (log != null) log.readCode = n;
+              throw new IllegalStateException();
+            }
             pos += n;
+          }
+          if (log != null) {
+            log.readMs = Math.max(log.readMs, (int)(SystemClock.elapsedRealtime() - started));
+            log.phase = Telemetry.PROCESSING;
           }
           boost.process(frame, gain);
           level = Math.min(100, Math.max(0, (boost.send + 60) * 100 / 60));
@@ -301,12 +327,24 @@ public class Mic extends Service {
           synchronized (guard) {
             if (serial != generation || !running) break;
           }
-          out.write(frame);
+          if (log == null) out.write(frame);
+          else {
+            log.phase = Telemetry.SEND;
+            started = SystemClock.elapsedRealtime();
+            log.send(out, frame);
+            log.sendMs = Math.max(log.sendMs, (int)(SystemClock.elapsedRealtime() - started));
+          }
           if (++count % 10 == 0) {
+            if (log != null) log.phase = Telemetry.WAIT;
+            started = SystemClock.elapsedRealtime();
             int reply = in.read();
+            if (log != null)
+              log.waitMs = Math.max(log.waitMs, (int)(SystemClock.elapsedRealtime() - started));
+            if (reply == -1) throw new EOFException();
             if (reply == 3) {
               synchronized (guard) {
                 if (serial != generation) break;
+                pcStopped = true;
                 running = false;
               }
               rec.stop();
@@ -321,10 +359,22 @@ public class Mic extends Service {
         }
       } catch (Exception e) {
         synchronized (guard) {
+          if (running && !retry && serial == generation) {
+            if (log != null) log.error = Telemetry.reason(e);
+            else if (!reportKey.isEmpty()) {
+              String tries = reportKey + ".tries";
+              reports.edit().putInt(tries, reports.getInt(tries, 0) + 1).apply();
+            }
+          }
           if (running && !retry)
             show(e instanceof IllegalStateException ? "麦克风不可用" : "与电脑的连接已断开", true, serial);
         }
       } finally {
+        if (log != null && !destination.equals(discard)) {
+          int stage = pcStopped ? Telemetry.PC : log.error != 0 ? log.phase :
+              !running ? Telemetry.USER : !destination.equals(host) ? Telemetry.SWITCH : Telemetry.RETRY;
+          reports.edit().putString(reportKey, log.snapshot(stage)).apply();
+        }
         if (rec != null) rec.release();
         synchronized (guard) {
           connected = false;

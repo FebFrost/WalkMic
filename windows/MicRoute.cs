@@ -3,10 +3,10 @@ using NAudio.Wave;
 sealed class MicRoute : IWaveProvider
 {
     readonly MonoToStereoProvider16 stereo;
-    public MicRoute(BufferedWaveProvider input) { stereo = new MonoToStereoProvider16(input); }
+    public MicRoute(IWaveProvider input) { stereo = new MonoToStereoProvider16(input); }
     public WaveFormat WaveFormat { get; } = new WaveFormatExtensible(48000, 16, 2);
     public int Read(byte[] b, int offset, int count) => stereo.Read(b, offset, count);
-    public static WasapiOut Start(MMDevice cable, BufferedWaveProvider input, out string route)
+    public static WasapiOut Start(MMDevice cable, IWaveProvider input, out string route)
     {
         var s = cable.AudioSessionManager.Sessions;
         bool busy = false;

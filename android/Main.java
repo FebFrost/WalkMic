@@ -143,6 +143,11 @@ public class Main extends Activity {
     if (old != null && !old.equals(next)) {
       String key = prefs.getString("auth." + old, "");
       e.remove("auth." + old);
+      if (!migrating && key.length() == 128) {
+        String id = key.substring(0, 64);
+        getSharedPreferences("diagnostics", MODE_PRIVATE).edit()
+            .remove(id).remove(id + ".tries").apply();
+      }
       if (b.find(next) != null
           && b.find(old) == null
           && key.length() == 128

@@ -80,6 +80,13 @@ final class Link {
   }
 
   static SSLSocket open(Socket raw, String ip, String credential) throws Exception {
+    return open(raw, ip, credential, false);
+  }
+
+  static final class Legacy extends IOException {}
+
+  static SSLSocket open(Socket raw, String ip, String credential, boolean diagnostics)
+      throws Exception {
     if (!credential.matches("[0-9A-F]{128}")) throw new Denied();
     SSLSocket s = dial(raw, ip, credential.substring(0, 64), new String[] {null});
     OutputStream out = s.getOutputStream();
@@ -87,7 +94,12 @@ final class Link {
     byte[] token = new byte[32];
     for (int j = 0; j < 32; j++)
       token[j] = (byte) Integer.parseInt(credential.substring(64 + j * 2, 66 + j * 2), 16);
-    out.write(2);
+    if (diagnostics) {
+      out.write(4);
+      int reply = in.read();
+      if (reply == 0) throw new Legacy();
+      if (reply != 4) throw new IOException();
+    } else out.write(2);
     out.write(token);
     int ack = in.read();
     if (ack == 0) throw new Denied();
